@@ -260,6 +260,10 @@ struct UIState {
 
 UIState g_ui_state;
 
+static void restore_terminal() {
+    std::cout << "\033[?25h\033[?1049l" << std::flush;
+}
+
 class TUI {
     bool is_tty;
     struct winsize w;
@@ -267,11 +271,8 @@ public:
     TUI() {
         is_tty = isatty(STDOUT_FILENO);
         if (is_tty) {
-            // Enter alternate screen buffer and hide cursor
             std::cout << "\033[?1049h\033[?25l" << std::flush;
-            
-            // Note: atexit is hard to capture "this" context or restore correctly if object destroyed first
-            // We rely on destructor.
+            std::atexit(restore_terminal);
         }
     }
     
@@ -381,7 +382,7 @@ const int   HARDWARE_GAIN_Q15 = (int)(HARDWARE_GAIN * 32768.0f);
 
 const float DEFAULT_NO_OVERLAY_DELAY = 11.0f;
 
-const float FADE_PLAY_DURATION = 10.0f; 
+const float FADE_PLAY_DURATION = 11.0f; 
 const float FADE_TIME_DURATION = 7.0f;
 
 // ---------------------------------------------------------------------------
@@ -643,7 +644,9 @@ public:
         int total = 0;
         for (const auto& entry : pool) total += entry.second;
         if (total <= 0) return nullptr;
-        int r = rand() % total;
+        static thread_local std::mt19937 tl_rng(std::random_device{}());
+        std::uniform_int_distribution<int> dist(0, total - 1);
+        int r = dist(tl_rng);
         for (const auto& entry : pool) {
             if (r < entry.second) return entry.first;
             r -= entry.second;
@@ -1786,7 +1789,7 @@ public:  // Allow test access to private members in unit test mode
         if (it != ctx_cache.end()) {
             // BWAVParser::parse() (and its [BWAV] log) only runs on first load.
             // Emit a stable log line when we reuse a cached context.
-            log_info_f(C_GRAY "[CACHE] " C_RESET C_CYAN "%s" C_RESET " (id=%d, size=%u)",
+            log_info_f(C_GRAY "[CACHED] " C_RESET C_CYAN "%s" C_RESET " (id=%d, size=%u)",
                        (meta->name ? meta->name : "(null)"), meta->id, (unsigned)meta->size);
             return it->second;
         }
@@ -1841,19 +1844,21 @@ public:  // Allow test access to private members in unit test mode
 
        if (song_first_allowed) {
            decision.plan = OverlayPlan::SongFirst;
-           decision.intro_delay = compute_song_first_intro_delay(decision.loop_start_sec,
-                                                                 decision.lead_in_sec,
-                                                                 decision.intro_sec,
-                                                                 beat_len,
-                                                                 bar_len);
+           decision.intro_delay = compute_song_first_intro_delay(
+                decision.loop_start_sec,
+                decision.lead_in_sec,
+                decision.intro_sec,
+                beat_len,
+                bar_len);
            decision.song_delay = 0.0f;
        } else if (intro_first_allowed) {
            decision.plan = OverlayPlan::IntroFirst;
            decision.intro_delay = 0.0f;
-           decision.song_delay = compute_intro_first_song_delay(decision.intro_sec,
-                                                                decision.lead_in_sec,
-                                                                beat_len,
-                                                                bar_len);
+           decision.song_delay = compute_intro_first_song_delay(
+                decision.intro_sec,
+                decision.lead_in_sec,
+                beat_len,
+                bar_len);
        } else {
            decision.plan = OverlayPlan::NoOverlay;
            decision.intro_delay = 0.0f;
@@ -2154,9 +2159,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::signal(SIGINT, handle_shutdown_signal);
+    struct sigaction sa{};
+    sa.sa_handler = handle_shutdown_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    sigaction(SIGINT, &sa, nullptr);
 #ifdef SIGTERM
-    std::signal(SIGTERM, handle_shutdown_signal);
+    sigaction(SIGTERM, &sa, nullptr);
 #endif
 
     log_info(std::string(C_GREEN) + "[AIRCHECK] " + C_RESET + "Streaming radio on port " + C_BOLD + std::to_string(port) + C_RESET + " (visit /stream)");
